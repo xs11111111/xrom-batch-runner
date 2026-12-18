@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       limit:
-        default: "500"
+        default: "200"
       processes:
-        default: "32"
+        default: "4"
       interval:
-        default: "0.2"
+        default: "4.0"
   schedule:
     - cron: "*/20 * * * *"
 
@@ -36,9 +36,9 @@ jobs:
             --db /tmp/work/all_targets_queue.db \
             --rom-jsonl /tmp/work/output/rom.jsonl \
             --image-jsonl /tmp/work/output/image.jsonl \
-            --limit "${{ github.event.inputs.limit || '500' }}" \
-            --processes "${{ github.event.inputs.processes || '32' }}" \
-            --interval "${{ github.event.inputs.interval || '0.2' }}" \
+            --limit "${{ github.event.inputs.limit || '200' }}" \
+            --processes "${{ github.event.inputs.processes || '4' }}" \
+            --interval "${{ github.event.inputs.interval || '4.0' }}" \
             --stop-on-429 || true
           tar -czf - -C /tmp/work xrom_cli.py bridge_protocol.py xrom_batch_standalone.py all_targets_queue.db output/ \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass pass:"$DATA_PASS" -out bundle.enc
@@ -60,4 +60,4 @@ jobs:
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer $GH_PAT" \
             "https://api.github.com/repos/${{ github.repository }}/actions/workflows/run.yml/dispatches" \
-            -d '{"ref":"main","inputs":{"limit":"500","processes":"32","interval":"0.2"}}' || true
+            -d '{"ref":"main","inputs":{"limit":"200","processes":"4","interval":"4.0"}}' || true
