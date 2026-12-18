@@ -9,12 +9,12 @@ on:
         default: "4"
       interval:
         default: "4.0"
+  schedule:
+    - cron: "*/20 * * * *"
 
 concurrency:
   group: xrom-fetch
   cancel-in-progress: false
-  schedule:
-    - cron: "*/20 * * * *"
 
 permissions:
   contents: write
