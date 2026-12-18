@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       limit:
-        default: "200"
+        default: "500"
       processes:
         default: "32"
       interval:
@@ -36,7 +36,7 @@ jobs:
             --db /tmp/work/all_targets_queue.db \
             --rom-jsonl /tmp/work/output/rom.jsonl \
             --image-jsonl /tmp/work/output/image.jsonl \
-            --limit "${{ github.event.inputs.limit || '200' }}" \
+            --limit "${{ github.event.inputs.limit || '500' }}" \
             --processes "${{ github.event.inputs.processes || '32' }}" \
             --interval "${{ github.event.inputs.interval || '0.2' }}" \
             --stop-on-429 || true
@@ -51,3 +51,13 @@ jobs:
           git add bundle.enc
           git diff --cached --quiet || git commit -m "chore: update"
           git push
+      - name: Chain next run
+        if: always()
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          curl -sS -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_PAT" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/run.yml/dispatches" \
+            -d '{"ref":"main","inputs":{"limit":"500","processes":"32","interval":"0.2"}}' || true
