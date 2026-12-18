@@ -47,6 +47,7 @@ jobs:
           con.close()
           p = Path('/tmp/work/xrom_cli.py')
           s = p.read_text(encoding='utf-8')
+          s = s.replace('raise ApiError(f"{method} {path} -> HTTP {exc.code}: {text[:1000]}") from exc', 'raise ApiError(f"{method} {path} -> HTTP {exc.code}: {text if exc.code == 428 else text[:1000]}") from exc')
           if 'def solve_slide_x' not in s:
               solver = textwrap.dedent('''\
               def solve_slide_x(bg_bytes: bytes, piece_bytes: bytes, sx: int, sy: int) -> int:
