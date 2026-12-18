@@ -28,6 +28,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install deps
+        run: pip install -q pillow
       - name: Run encrypted task
         env:
           DATA_PASS: ${{ secrets.DATA_PASS }}
@@ -36,7 +38,104 @@ jobs:
         run: |
           mkdir -p /tmp/work
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in bundle.enc -pass pass:"$DATA_PASS" | tar -xz -C /tmp/work
-          python -c "from pathlib import Path; p=Path('/tmp/work/xrom_batch_standalone.py'); s=p.read_text(encoding='utf-8'); old=\"ORDER BY CASE WHEN task_type='rom' THEN 0 ELSE 1 END, id\"; new=\"ORDER BY CASE WHEN brand IN ('小米','红米') AND type_name='工厂包' THEN 0 WHEN brand IN ('OPPO','OnePlus','realme','Realme') AND (version LIKE '17%' OR version LIKE '16%' OR version LIKE '%17.%' OR version LIKE '%16.%') THEN 1 WHEN brand IN ('OPPO','OnePlus','realme','Realme') THEN 2 WHEN task_type='rom' THEN 3 ELSE 4 END, id\"; p.write_text(s.replace(old, new), encoding='utf-8') if old in s else None"
+          python - <<'PY'
+          import sqlite3, textwrap
+          from pathlib import Path
+          con = sqlite3.connect('/tmp/work/all_targets_queue.db')
+          con.execute("UPDATE tasks SET link_status='pending', error='' WHERE link_status='failed' AND error LIKE '%428%'")
+          con.commit()
+          con.close()
+          p = Path('/tmp/work/xrom_cli.py')
+          s = p.read_text(encoding='utf-8')
+          if 'def solve_slide_x' not in s:
+              solver = textwrap.dedent('''\
+              def solve_slide_x(bg_bytes: bytes, piece_bytes: bytes, sx: int, sy: int) -> int:
+                  from PIL import Image, ImageFilter
+                  import io
+                  bg = Image.open(io.BytesIO(bg_bytes)).convert("L")
+                  bg_edge = bg.filter(ImageFilter.FIND_EDGES)
+                  pc = Image.open(io.BytesIO(piece_bytes)).convert("RGBA")
+                  pw, ph = pc.size
+                  bw, bh = bg.size
+                  al = pc.split()[3].load()
+                  bg_px = bg.load()
+                  ed_px = bg_edge.load()
+                  border, inner = [], []
+                  for py in range(1, ph - 1):
+                      for px in range(1, pw - 1):
+                          if al[px, py] >= 250:
+                              if al[px - 1, py] < 240 or al[px + 1, py] < 240 or al[px, py - 1] < 240 or al[px, py + 1] < 240:
+                                  border.append((px, py))
+                              elif px % 2 == 0 and py % 2 == 0:
+                                  inner.append((px, py))
+                  best_x, best_score = sx, -1e18
+                  for x in range(max(0, sx + 5), bw - pw + 1):
+                      if sy + ph > bh:
+                          break
+                      e_sum = sum(ed_px[x + px, sy + py] for px, py in border) / max(len(border), 1)
+                      i_avg = sum(bg_px[x + px, sy + py] for px, py in inner) / max(len(inner), 1)
+                      score = e_sum - 0.6 * i_avg
+                      if score > best_score:
+                          best_score = score
+                          best_x = x
+                  return best_x
+              ''')
+              s = s.replace("class ApiError(RuntimeError):", solver + "\nclass ApiError(RuntimeError):", 1)
+              old_q = textwrap.indent(textwrap.dedent('''\
+              serialized = json.dumps(payload, sort_keys=True, ensure_ascii=True).encode("utf-8")
+              signature = hmac.new(self.session_token.encode("utf-8"), serialized, hashlib.sha256).hexdigest()
+              headers = self.auth_headers()
+              headers["X-Signature"] = signature
+              return self._request("POST", "/client/query", payload, headers)'''), "        ")
+              new_q = textwrap.indent(textwrap.dedent('''\
+              import base64
+              def _send(verif=None):
+                  pl = dict(payload)
+                  if verif is not None:
+                      pl["verification"] = verif
+                  ser = json.dumps(pl, sort_keys=True, ensure_ascii=True).encode("utf-8")
+                  sig = hmac.new(self.session_token.encode("utf-8"), ser, hashlib.sha256).hexdigest()
+                  hdrs = self.auth_headers()
+                  hdrs["X-Signature"] = sig
+                  hdrs["X-Xrom-Captcha"] = "1"
+                  return self._request("POST", "/client/query", pl, hdrs)
+              try:
+                  return _send()
+              except ApiError as exc:
+                  if "HTTP 428:" not in str(exc):
+                      raise
+                  last_exc = exc
+                  for _ in range(18):
+                      raw = str(last_exc)
+                      detail = None
+                      try:
+                          idx = raw.find("{")
+                          if idx >= 0:
+                              detail = json.loads(raw[idx:]).get("detail")
+                      except Exception:
+                          detail = None
+                      if not isinstance(detail, dict):
+                          raise last_exc
+                      if detail.get("kind") != "slide":
+                          try:
+                              return _send()
+                          except ApiError as e2:
+                              if "HTTP 428:" not in str(e2):
+                                  raise
+                              last_exc = e2
+                              continue
+                      bx = solve_slide_x(base64.b64decode(detail["image"]), base64.b64decode(detail["piece"]), int(detail["start"][0]), int(detail["start"][1]))
+                      try:
+                          return _send({"id": detail["id"], "values": [bx, int(detail["start"][1])]})
+                      except ApiError as e2:
+                          if "HTTP 428:" not in str(e2):
+                              raise
+                          last_exc = e2
+                  raise last_exc'''), "        ")
+              assert old_q in s, "old_q not found"
+              s = s.replace(old_q, new_q, 1)
+              p.write_text(s, encoding='utf-8')
+          PY
           python /tmp/work/xrom_batch_standalone.py \
             --db /tmp/work/all_targets_queue.db \
             --rom-jsonl /tmp/work/output/rom.jsonl \
@@ -55,6 +154,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add bundle.enc
           git diff --cached --quiet || git commit -m "chore: update"
+          git pull --rebase origin main || true
           git push
       - name: Chain next run
         if: always()
