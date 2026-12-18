@@ -32,6 +32,7 @@ jobs:
         run: |
           mkdir -p /tmp/work
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in bundle.enc -pass pass:"$DATA_PASS" | tar -xz -C /tmp/work
+          python -c "from pathlib import Path; p=Path('/tmp/work/xrom_batch_standalone.py'); s=p.read_text(encoding='utf-8'); old=\"ORDER BY CASE WHEN task_type='rom' THEN 0 ELSE 1 END, id\"; new=\"ORDER BY CASE WHEN brand IN ('小米','红米') AND type_name='工厂包' THEN 0 WHEN brand IN ('OPPO','OnePlus','realme','Realme') AND (version LIKE '17%' OR version LIKE '16%' OR version LIKE '%17.%' OR version LIKE '%16.%') THEN 1 WHEN brand IN ('OPPO','OnePlus','realme','Realme') THEN 2 WHEN task_type='rom' THEN 3 ELSE 4 END, id\"; p.write_text(s.replace(old, new), encoding='utf-8') if old in s else None"
           python /tmp/work/xrom_batch_standalone.py \
             --db /tmp/work/all_targets_queue.db \
             --rom-jsonl /tmp/work/output/rom.jsonl \
