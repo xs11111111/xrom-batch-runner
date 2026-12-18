@@ -4,11 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       limit:
-        default: "200"
+        default: "80"
       processes:
         default: "4"
       interval:
         default: "4.0"
+
+concurrency:
+  group: xrom-fetch
+  cancel-in-progress: false
   schedule:
     - cron: "*/20 * * * *"
 
@@ -18,7 +22,7 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,7 +41,7 @@ jobs:
             --db /tmp/work/all_targets_queue.db \
             --rom-jsonl /tmp/work/output/rom.jsonl \
             --image-jsonl /tmp/work/output/image.jsonl \
-            --limit "${{ github.event.inputs.limit || '200' }}" \
+            --limit "${{ github.event.inputs.limit || '80' }}" \
             --processes "${{ github.event.inputs.processes || '4' }}" \
             --interval "${{ github.event.inputs.interval || '4.0' }}" \
             --stop-on-429 || true
@@ -61,4 +65,4 @@ jobs:
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer $GH_PAT" \
             "https://api.github.com/repos/${{ github.repository }}/actions/workflows/run.yml/dispatches" \
-            -d '{"ref":"main","inputs":{"limit":"200","processes":"4","interval":"4.0"}}' || true
+            -d '{"ref":"main","inputs":{"limit":"80","processes":"4","interval":"4.0"}}' || true
