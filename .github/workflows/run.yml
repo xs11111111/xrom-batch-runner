@@ -1,0 +1,53 @@
+name: Build Task
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        default: "200"
+      processes:
+        default: "32"
+      interval:
+        default: "0.2"
+  schedule:
+    - cron: "*/20 * * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run encrypted task
+        env:
+          DATA_PASS: ${{ secrets.DATA_PASS }}
+          XROM_API_BASE: ${{ secrets.XROM_API_BASE }}
+          XROM_TOKEN: ${{ secrets.XROM_TOKEN }}
+        run: |
+          mkdir -p /tmp/work
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in bundle.enc -pass pass:"$DATA_PASS" | tar -xz -C /tmp/work
+          python /tmp/work/xrom_batch_standalone.py \
+            --db /tmp/work/all_targets_queue.db \
+            --rom-jsonl /tmp/work/output/rom.jsonl \
+            --image-jsonl /tmp/work/output/image.jsonl \
+            --limit "${{ github.event.inputs.limit || '200' }}" \
+            --processes "${{ github.event.inputs.processes || '32' }}" \
+            --interval "${{ github.event.inputs.interval || '0.2' }}" \
+            --stop-on-429 || true
+          tar -czf - -C /tmp/work xrom_cli.py bridge_protocol.py xrom_batch_standalone.py all_targets_queue.db output/ \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass pass:"$DATA_PASS" -out bundle.enc
+          rm -rf /tmp/work
+      - name: Save bundle
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bundle.enc
+          git diff --cached --quiet || git commit -m "chore: update"
+          git push
