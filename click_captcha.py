@@ -46,6 +46,21 @@ def _reference_regions(piece: np.ndarray, count: int) -> list[np.ndarray]:
 
 
 def solve_click_challenge(detail: dict) -> list[int]:
+    if detail.get('kind') == 'drag':
+        image = _decode(detail['image'])
+        piece = _decode(detail['piece'])
+        alpha = (piece[:, :, 3] > 240).astype('uint8')
+        inner = cv2.erode(alpha, np.ones((3, 3), np.uint8))
+        border = alpha - inner
+        gray = cv2.cvtColor(image[:, :, :3], cv2.COLOR_RGB2GRAY).astype(np.float32)
+        edges = np.abs(cv2.Laplacian(gray, cv2.CV_32F, ksize=3))
+        edge_score = cv2.matchTemplate(edges, border.astype(np.float32), cv2.TM_CCORR) / max(1, border.sum())
+        inside_score = cv2.matchTemplate(gray, inner.astype(np.float32), cv2.TM_CCORR) / max(1, inner.sum())
+        score = edge_score - .6 * inside_score
+        _, confidence, _, point = cv2.minMaxLoc(score)
+        if confidence < 20:
+            raise UnsupportedChallenge('Drop-position match confidence is insufficient')
+        return [int(point[0]), int(point[1])]
     if detail.get('kind') != 'text':
         raise UnsupportedChallenge('Unsupported click-verification kind: ' + str(detail.get('kind')))
     count = int(detail.get('count', 0))

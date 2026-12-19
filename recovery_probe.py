@@ -44,6 +44,9 @@ def main() -> None:
     shutil.copyfile(Path(__file__).with_name('click_captcha.py'), ROOT / 'click_captcha.py')
     source_path = ROOT / 'xrom_cli.py'
     source = source_path.read_text(encoding='utf-8')
+    original_fields = sorted({key.value for node in ast.walk(ast.parse(source)) if isinstance(node, ast.FunctionDef) and node.name == 'query' for dictionary in ast.walk(node) if isinstance(dictionary, ast.Dict) for key in dictionary.keys if isinstance(key, ast.Constant) and isinstance(key.value, str)})
+    if '            pl = dict(payload)\n' in source and '            pl["token"] = self.token\n' not in source:
+        source = source.replace('            pl = dict(payload)\n', '            pl = dict(payload)\n            pl["token"] = self.token\n            pl["fingerprint"] = self.device_secret\n', 1)
     tree = ast.parse(source)
     lines = source.splitlines(keepends=True)
     for node in ast.walk(tree):
@@ -51,7 +54,7 @@ def main() -> None:
             indent = ' ' * node.col_offset
             lines[node.lineno - 1:node.end_lineno] = [
                 indent + 'if detail.get("kind") != "slide":\n',
-                indent + '    if detail.get("kind") == "text":\n',
+                indent + '    if detail.get("kind") in ("text", "drag"):\n',
                 indent + '        from click_captcha import solve_click_challenge\n',
                 indent + '        return _send({"id": detail["id"], "values": solve_click_challenge(detail)})\n',
                 indent + '    raise last_exc\n',
@@ -63,7 +66,7 @@ def main() -> None:
     core = batch.core
     state_path = ROOT / 'recovery_state.json'
     state = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {'device_id': secrets.token_hex(32), 'created_at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
-    report = {'stages': [], 'resolved': 0, 'pending_remote_task': bool(state.get('pending'))}
+    report = {'stages': [], 'resolved': 0, 'pending_remote_task': bool(state.get('pending')), 'original_query_fields': original_fields}
     state_path.write_text(json.dumps(state), encoding='utf-8')
     api = core.XRomApi(os.environ['XROM_TOKEN'], state['device_id'], core.DEFAULT_API_BASE, core.DEFAULT_EXE, timeout=20)
     phase = 'initialize'
