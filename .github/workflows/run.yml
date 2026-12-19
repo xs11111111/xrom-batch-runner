@@ -35,6 +35,7 @@ jobs:
       - name: Install deps
         run: pip install -q pillow
       - name: Run encrypted task
+        id: batch
         env:
           DATA_PASS: ${{ secrets.DATA_PASS }}
           XROM_API_BASE: ${{ secrets.XROM_API_BASE }}
@@ -177,7 +178,7 @@ jobs:
           git pull --rebase origin main
           git push
       - name: Chain next run
-        if: success() && (github.event_name != 'workflow_dispatch' || inputs.chain_next)
+        if: success() && steps.batch.outputs.has_progress == 'true' && (github.event_name != 'workflow_dispatch' || inputs.chain_next)
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: |

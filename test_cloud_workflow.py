@@ -2,6 +2,7 @@ from contextlib import closing, redirect_stdout
 import ast
 import io
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -90,6 +91,32 @@ class WorkflowPreparationTests(unittest.TestCase):
 
 
 class BatchReportTests(unittest.TestCase):
+    def test_no_progress_stops_chain_and_empty_queue_finishes_cleanly(self):
+        cases = [
+            ('pending', None, 3, 'false', 'no_completed_tasks_with_pending_queue'),
+            (None, None, 0, 'false', 'queue_empty'),
+            ('skipped', '2026-12-19T07:01:00+00:00', 0, 'true', None),
+        ]
+        for status, fetched_at, expected_code, progress, reason in cases:
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                db = root / 'queue.db'
+                since = root / 'since.txt'
+                github_output = root / 'github-output.txt'
+                since.write_text('2026-12-19T07:00:00+00:00', encoding='utf-8')
+                with closing(sqlite3.connect(db)) as con:
+                    con.execute('CREATE TABLE tasks (link_status TEXT, error TEXT, fetched_at TEXT)')
+                    if status:
+                        con.execute('INSERT INTO tasks VALUES (?, NULL, ?)', (status, fetched_at))
+                    con.commit()
+                output = io.StringIO()
+                with patch.object(sys, 'argv', ['report', '--db', str(db), '--since-file', str(since)]), patch.dict(os.environ, {'GITHUB_OUTPUT': str(github_output)}), redirect_stdout(output):
+                    self.assertEqual(cloud_batch_report.main(), expected_code)
+                self.assertEqual(github_output.read_text(encoding='utf-8').strip(), 'has_progress=' + progress)
+                self.assertEqual(json.loads(output.getvalue()).get('stop_reason'), reason)
+                with closing(sqlite3.connect(db)) as con:
+                    self.assertEqual(con.execute('SELECT COUNT(*) FROM tasks').fetchone()[0], int(status is not None))
+
     def test_structured_failure_reason_is_visible_without_challenge_data(self):
         error = repr(RuntimeError('POST /client/query -> HTTP 409: ' + json.dumps({'detail': 'nonce_reused'})))
         self.assertIn('nonce_reused', cloud_batch_report.describe_error(error))
