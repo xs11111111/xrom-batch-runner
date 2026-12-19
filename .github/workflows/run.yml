@@ -1,169 +1,36 @@
-name: Build Task
+name: Read-only batch diagnosis
 
 on:
   workflow_dispatch:
-    inputs:
-      limit:
-        default: "80"
-      processes:
-        default: "4"
-      interval:
-        default: "4.0"
-  schedule:
-    - cron: "*/20 * * * *"
-
-concurrency:
-  group: xrom-fetch
-  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  run:
+  diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install deps
-        run: pip install -q pillow
-      - name: Run encrypted task
+      - name: Read saved task errors
         env:
           DATA_PASS: ${{ secrets.DATA_PASS }}
-          XROM_API_BASE: ${{ secrets.XROM_API_BASE }}
           XROM_TOKEN: ${{ secrets.XROM_TOKEN }}
+          XROM_API_BASE: ${{ secrets.XROM_API_BASE }}
+        shell: bash
         run: |
-          mkdir -p /tmp/work
-          openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in bundle.enc -pass pass:"$DATA_PASS" | tar -xz -C /tmp/work
-          python - <<'PY'
-          import sqlite3, textwrap
-          from pathlib import Path
-          con = sqlite3.connect('/tmp/work/all_targets_queue.db')
-          con.execute("UPDATE tasks SET link_status='pending', error='' WHERE link_status='failed' AND error LIKE '%428%'")
-          con.commit()
-          con.close()
-          p = Path('/tmp/work/xrom_cli.py')
-          s = p.read_text(encoding='utf-8')
-          s = s.replace('raise ApiError(f"{method} {path} -> HTTP {exc.code}: {text[:1000]}") from exc', 'raise ApiError(f"{method} {path} -> HTTP {exc.code}: {text if exc.code == 428 else text[:1000]}") from exc')
-          if 'def solve_slide_x' not in s:
-              solver = textwrap.dedent('''\
-              def solve_slide_x(bg_bytes: bytes, piece_bytes: bytes, sx: int, sy: int) -> int:
-                  from PIL import Image, ImageFilter
-                  import io
-                  bg = Image.open(io.BytesIO(bg_bytes)).convert("L")
-                  bg_edge = bg.filter(ImageFilter.FIND_EDGES)
-                  pc = Image.open(io.BytesIO(piece_bytes)).convert("RGBA")
-                  pw, ph = pc.size
-                  bw, bh = bg.size
-                  al = pc.split()[3].load()
-                  bg_px = bg.load()
-                  ed_px = bg_edge.load()
-                  border, inner = [], []
-                  for py in range(1, ph - 1):
-                      for px in range(1, pw - 1):
-                          if al[px, py] >= 250:
-                              if al[px - 1, py] < 240 or al[px + 1, py] < 240 or al[px, py - 1] < 240 or al[px, py + 1] < 240:
-                                  border.append((px, py))
-                              elif px % 2 == 0 and py % 2 == 0:
-                                  inner.append((px, py))
-                  best_x, best_score = sx, -1e18
-                  for x in range(max(0, sx + 5), bw - pw + 1):
-                      if sy + ph > bh:
-                          break
-                      e_sum = sum(ed_px[x + px, sy + py] for px, py in border) / max(len(border), 1)
-                      i_avg = sum(bg_px[x + px, sy + py] for px, py in inner) / max(len(inner), 1)
-                      score = e_sum - 0.6 * i_avg
-                      if score > best_score:
-                          best_score = score
-                          best_x = x
-                  return best_x
-              ''')
-              s = s.replace("class ApiError(RuntimeError):", solver + "\nclass ApiError(RuntimeError):", 1)
-              old_q = textwrap.indent(textwrap.dedent('''\
-              serialized = json.dumps(payload, sort_keys=True, ensure_ascii=True).encode("utf-8")
-              signature = hmac.new(self.session_token.encode("utf-8"), serialized, hashlib.sha256).hexdigest()
-              headers = self.auth_headers()
-              headers["X-Signature"] = signature
-              return self._request("POST", "/client/query", payload, headers)'''), "        ")
-              new_q = textwrap.indent(textwrap.dedent('''\
-              import base64
-              def _send(verif=None):
-                  pl = dict(payload)
-                  if verif is not None:
-                      pl["verification"] = verif
-                  ser = json.dumps(pl, sort_keys=True, ensure_ascii=True).encode("utf-8")
-                  sig = hmac.new(self.session_token.encode("utf-8"), ser, hashlib.sha256).hexdigest()
-                  hdrs = self.auth_headers()
-                  hdrs["X-Signature"] = sig
-                  hdrs["X-Xrom-Captcha"] = "1"
-                  return self._request("POST", "/client/query", pl, hdrs)
-              try:
-                  return _send()
-              except ApiError as exc:
-                  if "HTTP 428:" not in str(exc):
-                      raise
-                  last_exc = exc
-                  for _ in range(18):
-                      raw = str(last_exc)
-                      detail = None
-                      try:
-                          idx = raw.find("{")
-                          if idx >= 0:
-                              detail = json.loads(raw[idx:]).get("detail")
-                      except Exception:
-                          detail = None
-                      if not isinstance(detail, dict):
-                          raise last_exc
-                      if detail.get("kind") != "slide":
-                          try:
-                              return _send()
-                          except ApiError as e2:
-                              if "HTTP 428:" not in str(e2):
-                                  raise
-                              last_exc = e2
-                              continue
-                      bx = solve_slide_x(base64.b64decode(detail["image"]), base64.b64decode(detail["piece"]), int(detail["start"][0]), int(detail["start"][1]))
-                      try:
-                          return _send({"id": detail["id"], "values": [bx, int(detail["start"][1])]})
-                      except ApiError as e2:
-                          if "HTTP 428:" not in str(e2):
-                              raise
-                          last_exc = e2
-                  raise last_exc'''), "        ")
-              assert old_q in s, "old_q not found"
-              s = s.replace(old_q, new_q, 1)
-              p.write_text(s, encoding='utf-8')
-          PY
-          python /tmp/work/xrom_batch_standalone.py \
-            --db /tmp/work/all_targets_queue.db \
-            --rom-jsonl /tmp/work/output/rom.jsonl \
-            --image-jsonl /tmp/work/output/image.jsonl \
-            --limit "${{ github.event.inputs.limit || '80' }}" \
-            --processes "${{ github.event.inputs.processes || '4' }}" \
-            --interval "${{ github.event.inputs.interval || '4.0' }}" \
-            --stop-on-429 || true
-          tar -czf - -C /tmp/work xrom_cli.py bridge_protocol.py xrom_batch_standalone.py all_targets_queue.db output/ \
-            | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass pass:"$DATA_PASS" -out bundle.enc
-          rm -rf /tmp/work
-      - name: Save bundle
+          set -euo pipefail
+          mkdir -p /tmp/xrom-diagnose
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in bundle.enc -pass env:DATA_PASS | tar -xz -C /tmp/xrom-diagnose
+          python diagnose_cloud.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diagnostic-report
+          path: diagnostic-report.json
+          retention-days: 3
+      - name: Remove temporary snapshot
         if: always()
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add bundle.enc
-          git diff --cached --quiet || git commit -m "chore: update"
-          git pull --rebase origin main || true
-          git push
-      - name: Chain next run
-        if: always()
-        env:
-          GH_PAT: ${{ secrets.GH_PAT }}
-        run: |
-          curl -sS -X POST \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer $GH_PAT" \
-            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/run.yml/dispatches" \
-            -d '{"ref":"main","inputs":{"limit":"80","processes":"4","interval":"4.0"}}' || true
+        run: rm -rf /tmp/xrom-diagnose
