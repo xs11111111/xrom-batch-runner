@@ -30,7 +30,7 @@ def inspect(root: Path) -> dict:
         errors = con.execute("SELECT error, COUNT(*) AS n FROM tasks WHERE link_status='failed' GROUP BY error ORDER BY n DESC LIMIT 1000").fetchall()
         response_checks = []
         for row in errors:
-            if 'HTTP 428:' not in row['error']:
+            if 'HTTP 428:' not in (row['error'] or ''):
                 continue
             stored = row['error']
             try:
