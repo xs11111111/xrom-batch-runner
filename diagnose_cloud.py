@@ -28,6 +28,26 @@ def inspect(root: Path) -> dict:
         con.row_factory = sqlite3.Row
         statuses = dict(con.execute("SELECT link_status, COUNT(*) FROM tasks GROUP BY link_status"))
         errors = con.execute("SELECT error, COUNT(*) AS n FROM tasks WHERE link_status='failed' GROUP BY error ORDER BY n DESC LIMIT 1000").fetchall()
+        response_checks = []
+        for row in errors:
+            if 'HTTP 428:' not in row['error']:
+                continue
+            stored = row['error']
+            try:
+                node = ast.parse(stored, mode='eval').body
+                message = node.args[0].value
+            except (SyntaxError, AttributeError, IndexError):
+                message = stored
+            body = message.split('HTTP 428:', 1)[1].strip()
+            check = {'body_length': len(body), 'count': row['n']}
+            try:
+                value = json.loads(body)
+                check['valid_json'] = True
+                detail = value.get('detail')
+                check['kind'] = detail.get('kind') if isinstance(detail, dict) else None
+            except (ValueError, AttributeError):
+                check['valid_json'] = False
+            response_checks.append(check)
         grouped = collections.Counter()
         for row in errors:
             grouped[safe_error(row["error"])] += row["n"]
@@ -45,7 +65,11 @@ def inspect(root: Path) -> dict:
             "functions": [node.name for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))],
             "logging_lines": [safe_error(line.strip()) for line in source.splitlines() if any(word in line for word in ("print(", "add_argument(", "except ", "write_text(", "last_err ="))],
         }
-    return {"status_counts": statuses, "failed_errors": grouped.most_common(20), "recent_failed": recent, "sources": sources}
+        if name == 'xrom_cli.py':
+            sources[name]['request_source'] = next(ast.get_source_segment(source, node) for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == '_request')
+        else:
+            sources[name]['batch_control_flow'] = {node.name: ast.get_source_segment(source, node) for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in ('process_task', 'main')}
+    return {"status_counts": statuses, "failed_errors": grouped.most_common(20), "recent_failed": recent, "response_checks": response_checks[:5], "sources": sources}
 
 
 if __name__ == "__main__":
