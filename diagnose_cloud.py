@@ -23,6 +23,31 @@ def safe_error(value: str) -> str:
     return text[:400]
 
 
+def response_summary(error: str | None) -> dict:
+    if not error or '{' not in error:
+        return {}
+    try:
+        node = ast.parse(error, mode='eval').body
+        message = node.args[0].value
+        value = json.loads(message[message.index('{'):])
+    except (SyntaxError, AttributeError, IndexError, TypeError, ValueError):
+        return {'parse_status': 'unavailable_or_truncated'}
+
+    def selected(item, depth=0):
+        if depth > 3:
+            return '[nested value omitted]'
+        if isinstance(item, dict):
+            allowed = ('status', 'error', 'message', 'reason', 'code', 'detail', 'kind', 'payload', 'delivery_mode', 'partition')
+            return {key: selected(item[key], depth + 1) for key in allowed if key in item}
+        if isinstance(item, list):
+            return [selected(child, depth + 1) for child in item[:5]]
+        if isinstance(item, str):
+            return safe_error(item)
+        return item
+
+    return selected(value) if isinstance(value, dict) else {'result': selected(value)}
+
+
 def inspect(root: Path) -> dict:
     db = root / "all_targets_queue.db"
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
@@ -53,10 +78,11 @@ def inspect(root: Path) -> dict:
         for row in errors:
             grouped[safe_error(row["error"])] += row["n"]
         columns = {r[1] for r in con.execute("PRAGMA table_info(tasks)")}
-        fields = [k for k in ("id", "task_type", "brand", "type_name", "fetched_at", "error") if k in columns]
+        fields = [k for k in ("id", "task_type", "brand", "type_name", "version", "fetched_at", "error") if k in columns]
         recent = [dict(row) for row in con.execute(f"SELECT {','.join(fields)} FROM tasks WHERE link_status='failed' ORDER BY fetched_at DESC, id DESC LIMIT 12")]
         for row in recent:
             if "error" in row:
+                row['response_summary'] = response_summary(row['error'])
                 row["error"] = safe_error(row["error"])
     sources = {}
     for name in ("xrom_batch_standalone.py", "xrom_cli.py"):
