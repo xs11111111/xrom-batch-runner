@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import collections
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ def safe_error(value: str) -> str:
 
 def inspect(root: Path) -> dict:
     db = root / "all_targets_queue.db"
-    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as con:
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
         con.row_factory = sqlite3.Row
         statuses = dict(con.execute("SELECT link_status, COUNT(*) FROM tasks GROUP BY link_status"))
         errors = con.execute("SELECT error, COUNT(*) AS n FROM tasks WHERE link_status='failed' GROUP BY error ORDER BY n DESC LIMIT 1000").fetchall()
