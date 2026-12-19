@@ -6,6 +6,9 @@ on:
       probe:
         type: boolean
         default: false
+      export_data:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,6 +33,15 @@ jobs:
           mkdir -p /tmp/xrom-diagnose
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in bundle.enc -pass env:DATA_PASS | tar -xz -C /tmp/xrom-diagnose
           python diagnose_cloud.py
+      - name: Export saved database and links
+        if: inputs.export_data
+        run: python export_cloud_data.py
+      - uses: actions/upload-artifact@v4
+        if: inputs.export_data
+        with:
+          name: xrom-data-export
+          path: /tmp/xrom-export/
+          retention-days: 3
       - name: Validate one task using temporary response fix
         if: inputs.probe
         env:
@@ -47,4 +59,4 @@ jobs:
           retention-days: 3
       - name: Remove temporary snapshot
         if: always()
-        run: rm -rf /tmp/xrom-diagnose
+        run: rm -rf /tmp/xrom-diagnose /tmp/xrom-export
