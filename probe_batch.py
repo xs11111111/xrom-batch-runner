@@ -17,7 +17,12 @@ source = source_path.read_text(encoding='utf-8')
 old = 'raise ApiError(f"{method} {path} -> HTTP {exc.code}: {text[:1000]}") from exc'
 new = 'raise ApiError(f"{method} {path} -> HTTP {exc.code}: {text if exc.code == 428 else text[:1000]}") from exc'
 assert source.count(old) == 1, 'Expected HTTP error handler was not found exactly once'
-source_path.write_text(source.replace(old, new, 1), encoding='utf-8')
+source = source.replace(old, new, 1)
+old_send = '            pl = dict(payload)\n'
+new_send = old_send + '            pl["timestamp"] = int(time.time())\n            pl["nonce"] = secrets.token_hex(16)\n'
+assert source.count(old_send) == 1, 'Expected retry payload builder was not found exactly once'
+source = source.replace(old_send, new_send, 1)
+source_path.write_text(source, encoding='utf-8')
 compile(source_path.read_text(encoding='utf-8'), str(source_path), 'exec')
 
 db = root / 'all_targets_queue.db'
