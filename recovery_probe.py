@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import ast
+import base64
 import json
 import os
 from pathlib import Path
@@ -36,6 +38,15 @@ def error_report(exc: Exception) -> dict:
 
 
 def main() -> None:
+    source_path = ROOT / 'xrom_cli.py'
+    source = source_path.read_text(encoding='utf-8')
+    tree = ast.parse(source)
+    lines = source.splitlines(keepends=True)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If) and 'detail.get' in ast.unparse(node.test) and "'kind'" in ast.unparse(node.test) and "'slide'" in ast.unparse(node.test):
+            lines[node.lineno - 1:node.end_lineno] = [' ' * node.col_offset + 'if detail.get("kind") != "slide":\n', ' ' * (node.col_offset + 4) + 'raise last_exc\n']
+            source_path.write_text(''.join(lines), encoding='utf-8')
+            break
     sys.path.insert(0, str(ROOT))
     import xrom_batch_standalone as batch
     core = batch.core
@@ -59,6 +70,8 @@ def main() -> None:
                 if phase == 'verify_token' and isinstance(value, dict):
                     report['account'] = {key: value[key] for key in ('status', 'remaining_devices', 'usage', 'rom_count', 'rom_limit', 'image_count', 'image_limit') if key in value}
             tasks = batch.load_tasks(ROOT / 'all_targets_queue.db', 1)
+            state.update({'handshake_token': api.handshake_token, 'session_token': api.session_token})
+            state_path.write_text(json.dumps(state), encoding='utf-8')
             if not tasks:
                 report['outcome'] = 'no_selected_tasks'
                 return
@@ -108,6 +121,25 @@ def main() -> None:
                 report['pending_remote_task'] = False
     except Exception as exc:
         report.update({'outcome': 'stopped', 'phase': phase, 'error': error_report(exc)})
+        if report['error']['http_status'] == 428:
+            try:
+                text = str(exc)
+                detail = json.JSONDecoder().raw_decode(text[text.index('{'):])[0]['detail']
+                (ROOT / 'captcha').mkdir(exist_ok=True)
+                (ROOT / 'captcha' / 'challenge.json').write_text(json.dumps(detail), encoding='utf-8')
+                images = Path('captcha-images')
+                images.mkdir(exist_ok=True)
+                metadata = {}
+                for key, value in detail.items():
+                    if key in ('image', 'piece') and isinstance(value, str):
+                        data = base64.b64decode(value.split(',', 1)[-1])
+                        (images / (key + '.png')).write_bytes(data)
+                        metadata[key] = {'bytes': len(data)}
+                    elif key not in ('id',):
+                        metadata[key] = value
+                report['challenge_metadata'] = metadata
+            except (ValueError, KeyError, TypeError):
+                report['challenge_capture'] = 'unavailable'
     finally:
         state_path.write_text(json.dumps(state), encoding='utf-8')
         Path('recovery-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')

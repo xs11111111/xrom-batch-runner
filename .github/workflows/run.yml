@@ -66,7 +66,7 @@ jobs:
         run: |
           pip install -q pillow
           python -u recovery_probe.py
-          tar -czf - -C /tmp/xrom-diagnose xrom_cli.py bridge_protocol.py xrom_batch_standalone.py all_targets_queue.db output/ recovery_state.json | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:DATA_PASS -out recovery-snapshot.enc
+          tar -czf - -C /tmp/xrom-diagnose . | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:DATA_PASS -out recovery-snapshot.enc
       - uses: actions/upload-artifact@v4
         if: inputs.recovery_probe
         with:
@@ -74,6 +74,7 @@ jobs:
           path: |
             recovery-report.json
             recovery-snapshot.enc
+            captcha-images/
           retention-days: 3
       - uses: actions/upload-artifact@v4
         with:
