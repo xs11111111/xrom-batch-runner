@@ -32,10 +32,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Read fetch control
+        id: control
+        run: |
+          python -c 'import json, os; from pathlib import Path; p = Path("fetch_control.json"); c = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}; enabled = not c.get("paused", False); print(json.dumps({"fetching_enabled": enabled, "reason": c.get("reason", "")}, ensure_ascii=False)); Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8").write("enabled=" + str(enabled).lower() + "\n")'
       - name: Install deps
+        if: steps.control.outputs.enabled == 'true'
         run: pip install -q pillow
       - name: Run encrypted task
         id: batch
+        if: steps.control.outputs.enabled == 'true'
         env:
           DATA_PASS: ${{ secrets.DATA_PASS }}
           XROM_API_BASE: ${{ secrets.XROM_API_BASE }}
@@ -169,7 +175,7 @@ jobs:
           if [ "$batch_rc" -ne 0 ]; then exit "$batch_rc"; fi
           exit "$report_rc"
       - name: Save bundle
-        if: always()
+        if: always() && steps.control.outputs.enabled == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

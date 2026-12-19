@@ -1,0 +1,4 @@
+{
+  "paused": true,
+  "reason": "Maintenance: serialized client recovery validation; preserve current results"
+}
