@@ -2,6 +2,10 @@ name: Read-only batch diagnosis
 
 on:
   workflow_dispatch:
+    inputs:
+      probe:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -9,7 +13,7 @@ permissions:
 jobs:
   diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,10 +30,18 @@ jobs:
           mkdir -p /tmp/xrom-diagnose
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in bundle.enc -pass env:DATA_PASS | tar -xz -C /tmp/xrom-diagnose
           python diagnose_cloud.py
+      - name: Validate one task using temporary response fix
+        if: inputs.probe
+        env:
+          XROM_TOKEN: ${{ secrets.XROM_TOKEN }}
+          XROM_API_BASE: ${{ secrets.XROM_API_BASE }}
+        run: python -u probe_batch.py
       - uses: actions/upload-artifact@v4
         with:
           name: diagnostic-report
-          path: diagnostic-report.json
+          path: |
+            diagnostic-report.json
+            probe-report.json
           retention-days: 3
       - name: Remove temporary snapshot
         if: always()
