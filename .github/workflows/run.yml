@@ -9,6 +9,13 @@ on:
       export_data:
         type: boolean
         default: false
+      recovery_probe:
+        type: boolean
+        default: false
+
+concurrency:
+  group: xrom-fetch
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -50,6 +57,24 @@ jobs:
         run: |
           pip install -q pillow
           python -u probe_batch.py
+      - name: Diagnose one serialized request
+        if: inputs.recovery_probe
+        env:
+          DATA_PASS: ${{ secrets.DATA_PASS }}
+          XROM_TOKEN: ${{ secrets.XROM_TOKEN }}
+          XROM_API_BASE: ${{ secrets.XROM_API_BASE }}
+        run: |
+          pip install -q pillow
+          python -u recovery_probe.py
+          tar -czf - -C /tmp/xrom-diagnose xrom_cli.py bridge_protocol.py xrom_batch_standalone.py all_targets_queue.db output/ recovery_state.json | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:DATA_PASS -out recovery-snapshot.enc
+      - uses: actions/upload-artifact@v4
+        if: inputs.recovery_probe
+        with:
+          name: recovery-diagnostic
+          path: |
+            recovery-report.json
+            recovery-snapshot.enc
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         with:
           name: diagnostic-report
