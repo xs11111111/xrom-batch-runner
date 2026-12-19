@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import sys
 import time
 
@@ -29,6 +30,8 @@ def error_report(exc: Exception) -> dict:
             result['detail'] = safe_error(detail)
         elif isinstance(detail, dict):
             result['detail'] = {key: safe_error(str(detail[key])) for key in ('message', 'reason', 'code', 'kind', 'error') if key in detail}
+        elif isinstance(detail, list):
+            result['detail'] = [{key: item[key] for key in ('loc', 'msg', 'type') if key in item} for item in detail[:3] if isinstance(item, dict)]
     except (ValueError, AttributeError):
         pass
     headers = getattr(exc.__cause__, 'headers', None)
@@ -38,13 +41,21 @@ def error_report(exc: Exception) -> dict:
 
 
 def main() -> None:
+    shutil.copyfile(Path(__file__).with_name('click_captcha.py'), ROOT / 'click_captcha.py')
     source_path = ROOT / 'xrom_cli.py'
     source = source_path.read_text(encoding='utf-8')
     tree = ast.parse(source)
     lines = source.splitlines(keepends=True)
     for node in ast.walk(tree):
         if isinstance(node, ast.If) and 'detail.get' in ast.unparse(node.test) and "'kind'" in ast.unparse(node.test) and "'slide'" in ast.unparse(node.test):
-            lines[node.lineno - 1:node.end_lineno] = [' ' * node.col_offset + 'if detail.get("kind") != "slide":\n', ' ' * (node.col_offset + 4) + 'raise last_exc\n']
+            indent = ' ' * node.col_offset
+            lines[node.lineno - 1:node.end_lineno] = [
+                indent + 'if detail.get("kind") != "slide":\n',
+                indent + '    if detail.get("kind") == "text":\n',
+                indent + '        from click_captcha import solve_click_challenge\n',
+                indent + '        return _send({"id": detail["id"], "values": solve_click_challenge(detail)})\n',
+                indent + '    raise last_exc\n',
+            ]
             source_path.write_text(''.join(lines), encoding='utf-8')
             break
     sys.path.insert(0, str(ROOT))
@@ -80,6 +91,33 @@ def main() -> None:
             tasks = batch.load_tasks(ROOT / 'all_targets_queue.db', 1)
             state.update({'handshake_token': api.handshake_token, 'session_token': api.session_token})
             state_path.write_text(json.dumps(state), encoding='utf-8')
+            try:
+                schema = api._request('GET', '/openapi.json', headers=api.auth_headers())
+                request_schema = schema['paths']['/client/query']['post']['requestBody']['content']['application/json']['schema']
+                selected = {'request': request_schema, 'models': {}}
+                refs = [request_schema['$ref'].split('/')[-1]] if '$ref' in request_schema else []
+                while refs and len(selected['models']) < 8:
+                    name = refs.pop()
+                    if name in selected['models']:
+                        continue
+                    model = schema['components']['schemas'][name]
+                    selected['models'][name] = model
+                    def visit(value):
+                        if isinstance(value, dict):
+                            if '$ref' in value:
+                                refs.append(value['$ref'].split('/')[-1])
+                            for child in value.values():
+                                visit(child)
+                        elif isinstance(value, list):
+                            for child in value:
+                                visit(child)
+                    visit(model)
+                Path('captcha-images').mkdir(exist_ok=True)
+                Path('captcha-images/client-query-schema.json').write_text(json.dumps(selected,ensure_ascii=False,indent=2),encoding='utf-8')
+                report['schema_inspected'] = True
+            except Exception as schema_error:
+                report['schema_inspected'] = False
+                report['schema_status'] = error_report(schema_error).get('http_status')
             if not tasks:
                 report['outcome'] = 'no_selected_tasks'
                 return

@@ -64,7 +64,7 @@ jobs:
           XROM_TOKEN: ${{ secrets.XROM_TOKEN }}
           XROM_API_BASE: ${{ secrets.XROM_API_BASE }}
         run: |
-          pip install -q pillow
+          pip install -q pillow opencv-python-headless
           python -u recovery_probe.py
           tar -czf - -C /tmp/xrom-diagnose . | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:DATA_PASS -out recovery-snapshot.enc
       - uses: actions/upload-artifact@v4
