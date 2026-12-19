@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       limit:
-        default: "80"
+        default: "2"
       processes:
-        default: "4"
+        default: "1"
       interval:
-        default: "4.0"
+        default: "15.0"
       chain_next:
         description: "Start the next batch after this run succeeds"
         type: boolean
@@ -38,7 +38,7 @@ jobs:
           python -c 'import json, os; from pathlib import Path; p = Path("fetch_control.json"); c = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}; enabled = not c.get("paused", False); print(json.dumps({"fetching_enabled": enabled, "reason": c.get("reason", "")}, ensure_ascii=False)); Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8").write("enabled=" + str(enabled).lower() + "\n")'
       - name: Install deps
         if: steps.control.outputs.enabled == 'true'
-        run: pip install -q pillow
+        run: pip install -q pillow opencv-python-headless
       - name: Run encrypted task
         id: batch
         if: steps.control.outputs.enabled == 'true'
@@ -159,17 +159,18 @@ jobs:
           Path('/tmp/work/run_started.txt').write_text(datetime.now(timezone.utc).isoformat(timespec='seconds'), encoding='utf-8')
           PY
           batch_rc=0
-          python -u /tmp/work/xrom_batch_standalone.py \
-            --db /tmp/work/all_targets_queue.db \
-            --rom-jsonl /tmp/work/output/rom.jsonl \
-            --image-jsonl /tmp/work/output/image.jsonl \
-            --limit "${{ github.event.inputs.limit || '80' }}" \
-            --processes "${{ github.event.inputs.processes || '4' }}" \
-            --interval "${{ github.event.inputs.interval || '4.0' }}" \
-            --stop-on-429 || batch_rc=$?
+          python -u cloud_serial_runner.py \
+            --root /tmp/work \
+            --limit "${{ github.event.inputs.limit || '2' }}" \
+            --processes "${{ github.event.inputs.processes || '1' }}" \
+            --interval "${{ github.event.inputs.interval || '15.0' }}" || batch_rc=$?
           report_rc=0
           python cloud_batch_report.py --db /tmp/work/all_targets_queue.db --since-file /tmp/work/run_started.txt || report_rc=$?
-          tar -czf - -C /tmp/work xrom_cli.py bridge_protocol.py xrom_batch_standalone.py all_targets_queue.db output/ \
+          state_files=()
+          for state_file in recovery_state.json click_captcha.py; do
+            if [ -f "/tmp/work/$state_file" ]; then state_files+=("$state_file"); fi
+          done
+          tar -czf - -C /tmp/work xrom_cli.py bridge_protocol.py xrom_batch_standalone.py all_targets_queue.db output/ "${state_files[@]}" \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass pass:"$DATA_PASS" -out bundle.enc
           rm -rf /tmp/work
           if [ "$batch_rc" -ne 0 ]; then exit "$batch_rc"; fi
@@ -192,4 +193,4 @@ jobs:
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer $GH_PAT" \
             "https://api.github.com/repos/${{ github.repository }}/actions/workflows/run.yml/dispatches" \
-            -d '{"ref":"main","inputs":{"limit":"80","processes":"4","interval":"4.0"}}' || true
+            -d '{"ref":"main","inputs":{"limit":"2","processes":"1","interval":"15.0"}}' || true
