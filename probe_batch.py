@@ -1,6 +1,7 @@
 """Validate the HTTP response fix against one task in a temporary snapshot."""
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 import sqlite3
@@ -42,5 +43,16 @@ except subprocess.TimeoutExpired:
 with sqlite3.connect(db) as con:
     row = con.execute('SELECT link_status, error FROM tasks WHERE id=?', (task_id,)).fetchone()
 result = {'probe_task_id': task_id, 'return_code': return_code, 'link_status': row[0], 'error': safe_error(row[1])}
+try:
+    expression = ast.parse(row[1], mode='eval').body
+    message = expression.args[0].value
+    body = message[message.index('{'):]
+    detail = json.loads(body).get('detail')
+    if isinstance(detail, str):
+        result['error_detail'] = safe_error(detail)
+    elif isinstance(detail, dict):
+        result['error_detail'] = {k: safe_error(str(detail[k])) for k in ('message', 'error', 'reason', 'code', 'kind') if k in detail}
+except (SyntaxError, AttributeError, IndexError, TypeError, ValueError):
+    result['error_detail'] = 'structured detail unavailable'
 Path('probe-report.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
 print(json.dumps(result, ensure_ascii=False), flush=True)
