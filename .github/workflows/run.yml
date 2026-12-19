@@ -9,6 +9,10 @@ on:
         default: "4"
       interval:
         default: "4.0"
+      chain_next:
+        description: "Start the next batch after this run succeeds"
+        type: boolean
+        default: true
   schedule:
     - cron: "*/20 * * * *"
 
@@ -40,13 +44,11 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in bundle.enc -pass pass:"$DATA_PASS" | tar -xz -C /tmp/work
           python - <<'PY'
           import sqlite3, textwrap
+          from datetime import datetime, timezone
           from pathlib import Path
-          con = sqlite3.connect('/tmp/work/all_targets_queue.db')
-          con.execute("UPDATE tasks SET link_status='pending', error='' WHERE link_status='failed' AND error LIKE '%428%'")
-          con.commit()
-          con.close()
           p = Path('/tmp/work/xrom_cli.py')
           s = p.read_text(encoding='utf-8')
+          original_s = s
           s = s.replace('raise ApiError(f"{method} {path} -> HTTP {exc.code}: {text[:1000]}") from exc', 'raise ApiError(f"{method} {path} -> HTTP {exc.code}: {text if exc.code == 428 else text[:1000]}") from exc')
           if 'def solve_slide_x' not in s:
               solver = textwrap.dedent('''\
@@ -135,19 +137,36 @@ jobs:
                   raise last_exc'''), "        ")
               assert old_q in s, "old_q not found"
               s = s.replace(old_q, new_q, 1)
+          old_send = '            pl = dict(payload)\n'
+          new_send = old_send + '            pl["timestamp"] = int(time.time())\n            pl["nonce"] = secrets.token_hex(16)\n'
+          if old_send in s and new_send not in s:
+              s = s.replace(old_send, new_send, 1)
+          if s != original_s:
+              compile(s, str(p), 'exec')
               p.write_text(s, encoding='utf-8')
+              con = sqlite3.connect('/tmp/work/all_targets_queue.db')
+              retried = con.execute("UPDATE tasks SET link_status='pending', error='' WHERE link_status='failed' AND error LIKE '%HTTP 428:%'").rowcount
+              con.commit()
+              con.close()
+              print(f"Client patch saved; requeued {retried} previously blocked tasks", flush=True)
+          Path('/tmp/work/run_started.txt').write_text(datetime.now(timezone.utc).isoformat(timespec='seconds'), encoding='utf-8')
           PY
-          python /tmp/work/xrom_batch_standalone.py \
+          batch_rc=0
+          python -u /tmp/work/xrom_batch_standalone.py \
             --db /tmp/work/all_targets_queue.db \
             --rom-jsonl /tmp/work/output/rom.jsonl \
             --image-jsonl /tmp/work/output/image.jsonl \
             --limit "${{ github.event.inputs.limit || '80' }}" \
             --processes "${{ github.event.inputs.processes || '4' }}" \
             --interval "${{ github.event.inputs.interval || '4.0' }}" \
-            --stop-on-429 || true
+            --stop-on-429 || batch_rc=$?
+          report_rc=0
+          python cloud_batch_report.py --db /tmp/work/all_targets_queue.db --since-file /tmp/work/run_started.txt || report_rc=$?
           tar -czf - -C /tmp/work xrom_cli.py bridge_protocol.py xrom_batch_standalone.py all_targets_queue.db output/ \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass pass:"$DATA_PASS" -out bundle.enc
           rm -rf /tmp/work
+          if [ "$batch_rc" -ne 0 ]; then exit "$batch_rc"; fi
+          exit "$report_rc"
       - name: Save bundle
         if: always()
         run: |
@@ -155,10 +174,10 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add bundle.enc
           git diff --cached --quiet || git commit -m "chore: update"
-          git pull --rebase origin main || true
+          git pull --rebase origin main
           git push
       - name: Chain next run
-        if: always()
+        if: success() && (github.event_name != 'workflow_dispatch' || inputs.chain_next)
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: |
