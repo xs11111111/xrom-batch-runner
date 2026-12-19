@@ -65,7 +65,15 @@ def main() -> None:
             report['stages'].append('resume_existing_task')
         else:
             for phase, method in (('handshake', api.handshake), ('verify_token', api.verify_token), ('start_session', api.start_session)):
-                value = method()
+                try:
+                    value = method()
+                except Exception as auth_error:
+                    metadata = error_report(auth_error)
+                    if metadata.get('http_status') not in (500, 502, 503, 504):
+                        raise
+                    report['stages'].append({'phase': phase, 'transient_error': metadata, 'retry_after_seconds': 30})
+                    time.sleep(30)
+                    value = method()
                 report['stages'].append(phase + ':ok')
                 if phase == 'verify_token' and isinstance(value, dict):
                     report['account'] = {key: value[key] for key in ('status', 'remaining_devices', 'usage', 'rom_count', 'rom_limit', 'image_count', 'image_limit') if key in value}
